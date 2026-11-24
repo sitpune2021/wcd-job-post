@@ -71,6 +71,37 @@ const submit = async (req, actionType, body, employeeId = null, transaction = nu
       throw new ApiError(400, 'Custom passwords cannot be stored in an approval request');
     }
     data = pick(body, CREATE_FIELDS);
+    const email = String(data.email || '').trim().toLowerCase();
+    if (email) {
+      const existingApplicant = await db.ApplicantMaster.findOne({
+        where: {
+          is_deleted: false,
+          [Op.and]: [db.sequelize.where(db.sequelize.fn('LOWER', db.sequelize.col('email')), email)]
+        },
+        attributes: ['applicant_id'],
+        transaction
+      });
+      if (existingApplicant) {
+        throw new ApiError(409, `Email ${email} already exists in applicant records`);
+      }
+
+      const [pendingRequest] = await db.sequelize.query(`
+        SELECT request_id
+        FROM ms_hrm_employee_change_requests
+        WHERE status = 'PENDING'
+          AND action_type = 'CREATE'
+          AND LOWER(requested_data->>'email') = :email
+        LIMIT 1
+      `, {
+        replacements: { email },
+        type: QueryTypes.SELECT,
+        transaction
+      });
+      if (pendingRequest) {
+        throw new ApiError(409, `An employee approval request for email ${email} is already pending`);
+      }
+      data.email = email;
+    }
   } else if (actionType === 'SELECTED') {
     applicantId = Number(body.applicant_id);
     const application = await submitScopeForSelected(req, applicantId);
