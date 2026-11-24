@@ -135,6 +135,8 @@ const PERMISSIONS = {
       VIEW: 'hrm.employees.view',
       EXPORT: 'hrm.employees.export',
       EDIT: 'hrm.employees.edit',
+      APPROVE: 'hrm.employees.approve',
+      AUDIT_VIEW: 'hrm.audit.view',
       ONBOARD: 'hrm.employees.onboard',
       MANAGE: 'hrm.employees.*'
     },

@@ -664,6 +664,20 @@ registerPermission({
   module: 'hrm'
 });
 
+registerPermission({
+  code: 'hrm.employees.approve',
+  name: 'Approve Employee Changes',
+  description: 'Review and approve or reject scoped employee changes',
+  module: 'hrm'
+});
+
+registerPermission({
+  code: 'hrm.audit.view',
+  name: 'View CHRMS Audit Logs',
+  description: 'View CHRMS admin action history and recorded changes',
+  module: 'hrm'
+});
+
 // HRM Onboarding
 registerPermission({
   code: 'hrm.onboarding.view',

@@ -304,6 +304,10 @@ async function getEmployeeById(employeeId, hrmScope = null) {
 
     const employee = employees[0];
 
+    if (hrmScope && !require('../middleware/hrmHierarchy').canAccessEmployee(employee, hrmScope)) {
+      throw new ApiError(404, 'Employee not found');
+    }
+
     // Get leave balance summary for current year
     const leaveBalances = await db.sequelize.query(
       `SELECT 

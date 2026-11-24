@@ -9,6 +9,7 @@ const router = express.Router();
 // Phase 1 routes
 const employeeRoutes = require('./employeeRoutes');
 const onboardingRoutes = require('./onboardingRoutes');
+const employeeChangeRoutes = require('./employeeChangeRoutes');
 
 // Phase 2 routes
 const attendanceRoutes = require('./attendanceRoutes');
@@ -27,6 +28,7 @@ const shiftTypeRoutes = require('./shiftTypeRoutes');
 // Mount routes
 router.use('/employees', employeeRoutes);
 router.use('/onboarding', onboardingRoutes);
+router.use('/employee-changes', employeeChangeRoutes);
 router.use('/attendance', attendanceRoutes);
 router.use('/attendance', bulkAttendanceRoutes);
 router.use('/leave', leaveRoutes);

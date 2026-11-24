@@ -70,8 +70,8 @@ function calculateEndDate(startDateStr) {
  * Onboard selected applicant (Flow A)
  * Creates employee record linked to existing application
  */
-async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAddress) {
-  const transaction = await db.sequelize.transaction();
+async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAddress, externalTransaction = null, expectedApplicationId = null) {
+  const transaction = externalTransaction || await db.sequelize.transaction();
   let applicationId = null;
 
   try {
@@ -79,6 +79,7 @@ async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAd
     const application = await db.Application.findOne({
       where: {
         applicant_id: applicantId,
+        ...(expectedApplicationId ? { application_id: expectedApplicationId } : {}),
         is_deleted: false,
         status: 'SELECTED'
       },
@@ -186,7 +187,7 @@ async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAd
       ip_address: ipAddress
     }, { transaction });
 
-    await transaction.commit();
+    if (!externalTransaction) await transaction.commit();
 
     logger.info('Successfully onboarded selected applicant', {
       employee_id: employee.employee_id,
@@ -206,7 +207,8 @@ async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAd
         { model: db.PostMaster, as: 'post' },
         { model: db.DistrictMaster, as: 'district' },
         { model: db.Scheme, as: 'scheme' }
-      ]
+      ],
+      ...(externalTransaction ? { transaction } : {})
     });
 
     return {
@@ -217,7 +219,7 @@ async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAd
     };
   } catch (error) {
     // Only rollback if transaction is still active
-    if (transaction && !transaction.finished) {
+    if (!externalTransaction && transaction && !transaction.finished) {
       await transaction.rollback();
     }
     logger.error('Error onboarding selected applicant', {
@@ -233,8 +235,8 @@ async function onboardSelectedApplicant(applicantId, contractData, adminId, ipAd
  * Flow B: Create employee record for existing employee (manual/bulk import)
  * Creates both ApplicantMaster and EmployeeMaster records
  */
-async function onboardExistingEmployee(employeeData, adminId, ipAddress) {
-  const transaction = await db.sequelize.transaction();
+async function onboardExistingEmployee(employeeData, adminId, ipAddress, externalTransaction = null) {
+  const transaction = externalTransaction || await db.sequelize.transaction();
 
   try {
     const {
@@ -449,10 +451,11 @@ async function onboardExistingEmployee(employeeData, adminId, ipAddress) {
         { model: db.PostMaster, as: 'post' },
         { model: db.DistrictMaster, as: 'district' },
         { model: db.Scheme, as: 'scheme' }
-      ]
+      ],
+      transaction
     });
 
-    await transaction.commit();
+    if (!externalTransaction) await transaction.commit();
 
     return {
       success: true,
@@ -463,7 +466,7 @@ async function onboardExistingEmployee(employeeData, adminId, ipAddress) {
     };
   } catch (error) {
     // Only rollback if transaction is still active
-    if (transaction && !transaction.finished) {
+    if (!externalTransaction && transaction && !transaction.finished) {
       await transaction.rollback();
     }
     logger.error('Error onboarding existing employee', {

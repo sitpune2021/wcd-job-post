@@ -1,4 +1,5 @@
 const db = require('../../../models');
+const { QueryTypes } = require('sequelize');
 const logger = require('../../../config/logger');
 const { ApiError } = require('../../../middleware/errorHandler');
 
@@ -17,21 +18,11 @@ const toPlain = (value) => {
 };
 
 const cleanRequestData = (body = {}) => {
+  if (Array.isArray(body)) return body.map(cleanRequestData);
   if (!body || typeof body !== 'object') return body;
-
-  const clone = { ...body };
-  delete clone.password;
-  delete clone.confirm_password;
-  delete clone.password_hash;
-  delete clone.plain_password;
-  delete clone.temp_password_hash;
-  delete clone.temp_password_plain;
-  delete clone.token;
-  delete clone.access_token;
-  delete clone.refresh_token;
-  delete clone.admin_remark;
-  delete clone.audit_remark;
-  return clone;
+  return Object.fromEntries(Object.entries(body)
+    .filter(([key]) => !/password|token|secret|admin_remark|audit_remark/i.test(key))
+    .map(([key, value]) => [key, cleanRequestData(value)]));
 };
 
 const parseBooleanSetting = (value, fallback = false) => {
@@ -180,9 +171,9 @@ const recordAction = async (req, options = {}) => {
         entityId: options.entityId !== undefined && options.entityId !== null ? String(options.entityId) : null,
         remark: options.remark || extractRemark(req) || null,
         requestData: JSON.stringify(cleanRequestData(options.requestData || req.body || {})),
-        oldData: JSON.stringify(toPlain(options.oldData)),
-        newData: JSON.stringify(toPlain(options.newData)),
-        ipAddress: null,
+        oldData: JSON.stringify(cleanRequestData(toPlain(options.oldData))),
+        newData: JSON.stringify(cleanRequestData(toPlain(options.newData))),
+        ipAddress: req.ip || null,
         userAgent: req.get?.('user-agent') || null
       }
     });
@@ -198,10 +189,47 @@ const recordAction = async (req, options = {}) => {
   }
 };
 
+const listActions = async ({ page = 1, limit = 25, search = '', actionMethod = '', entityType = '' } = {}) => {
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 25));
+  const conditions = ["a.module_name = 'CHRMS'"];
+  const replacements = { limit: safeLimit, offset: (safePage - 1) * safeLimit };
+  if (search.trim()) {
+    conditions.push(`(a.admin_name ILIKE :search OR a.action_url ILIKE :search OR a.entity_type ILIKE :search
+      OR a.remark ILIKE :search OR CAST(a.request_data AS TEXT) ILIKE :search
+      OR CAST(a.old_data AS TEXT) ILIKE :search OR CAST(a.new_data AS TEXT) ILIKE :search)`);
+    replacements.search = `%${search.trim()}%`;
+  }
+  if (actionMethod) { conditions.push('a.action_method = :actionMethod'); replacements.actionMethod = actionMethod; }
+  if (entityType) { conditions.push('a.entity_type = :entityType'); replacements.entityType = entityType; }
+  const where = conditions.join(' AND ');
+  const [rows, countRows] = await Promise.all([
+    db.sequelize.query(`SELECT a.audit_id, a.admin_id, a.admin_name, a.action_method, a.action_url,
+        a.module_name, a.entity_type, a.entity_id, a.remark, a.request_data, a.old_data, a.new_data, a.created_at,
+        COALESCE(ep.full_name, ap.full_name) AS employee_name,
+        COALESCE(em.email, am.email) AS employee_email
+      FROM ms_hrms_admin_action_audit_logs a
+      LEFT JOIN ms_employee_master e ON a.entity_type IN ('HRM_EMPLOYEE', 'HRM_EMPLOYEE_CHANGE_REQUEST')
+        AND CASE WHEN a.entity_id::text ~ '^[0-9]+$' THEN a.entity_id::text::integer END = e.employee_id
+      LEFT JOIN ms_applicant_master em ON em.applicant_id = e.applicant_id
+      LEFT JOIN ms_applicant_personal ep ON ep.applicant_id = e.applicant_id
+      LEFT JOIN ms_applicant_master am ON a.entity_type = 'HRM_ONBOARDING'
+        AND CASE WHEN a.entity_id::text ~ '^[0-9]+$' THEN a.entity_id::text::integer END = am.applicant_id
+      LEFT JOIN ms_applicant_personal ap ON ap.applicant_id = am.applicant_id
+      WHERE ${where}
+      ORDER BY a.audit_id DESC LIMIT :limit OFFSET :offset`, { replacements, type: QueryTypes.SELECT }),
+    db.sequelize.query(`SELECT COUNT(*)::integer AS total FROM ms_hrms_admin_action_audit_logs a
+      WHERE ${where}`,
+      { replacements, type: QueryTypes.SELECT })
+  ]);
+  return { data: rows, pagination: { page: safePage, limit: safeLimit, total: countRows[0]?.total || 0 } };
+};
+
 module.exports = {
   getSettings,
   updateSettings,
   extractRemark,
   requireAuditRemark,
-  recordAction
+  recordAction,
+  listActions
 };

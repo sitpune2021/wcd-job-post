@@ -16,6 +16,8 @@ const { hrmFeatureFlag, hrmHierarchy } = require('../../middleware');
 const { applyHRMHierarchyFilter } = hrmHierarchy;
 const { sendXlsxFromRows, sendPdfFromHtml, buildSimpleReportHtml, sanitizeFileName } = require('../../../../utils/reportExport');
 const adminActionAudit = require('../../services/adminActionAuditService');
+const employeeApprovals = require('../../services/employeeChangeApprovalService');
+const { canAccessEmployee } = hrmHierarchy;
 const {
   normalizeMonthlyPay,
   resolveEmployeeMonthlyPay
@@ -276,6 +278,14 @@ router.patch('/:employeeId/status',
         throw new ApiError(404, 'Employee not found');
       }
 
+      if (!canAccessEmployee(before, req.hrmScope)) {
+        throw new ApiError(403, 'Employee is outside your CHRMS scope');
+      }
+      if (await employeeApprovals.enabled()) {
+        const request = await employeeApprovals.submit(req, 'STATUS', req.body, employeeId);
+        return res.status(202).json({ success: true, message: 'Status change submitted for approval', data: request });
+      }
+
       await db.EmployeeMaster.update({
         is_active,
         employment_status: is_active ? 'ACTIVE' : 'INACTIVE',
@@ -386,6 +396,19 @@ router.put('/:employeeId',
 
     if (!employee) {
       throw new ApiError(404, 'Employee not found');
+    }
+
+    if (!canAccessEmployee(employee, req.hrmScope)) {
+      throw new ApiError(403, 'Employee is outside your CHRMS scope');
+    }
+    if (req.body.scheme_id !== undefined || req.body.district_id !== undefined) {
+      await employeeApprovals.assertScope(req.hrmScope,
+        req.body.district_id ?? employee.district_id,
+        req.body.scheme_id ?? employee.scheme_id);
+    }
+    if (await employeeApprovals.enabled()) {
+      const request = await employeeApprovals.submit(req, 'EDIT', req.body, employeeId);
+      return res.status(202).json({ success: true, message: 'Employee change submitted for approval', data: request });
     }
 
     const before = await getEmployeeAuditSnapshot(employeeId);

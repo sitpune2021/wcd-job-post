@@ -14,8 +14,9 @@ const ApiResponse = require('../../../../utils/ApiResponse');
 const { ApiError } = require('../../../../middleware/errorHandler');
 const logger = require('../../../../config/logger');
 const { excelUtils } = require('../../utils');
-const { generateTemplate, parseExcelFile, validateHRMScope, upload } = excelUtils;
+const { generateTemplate, parseExcelFile, upload } = excelUtils;
 const adminActionAudit = require('../../services/adminActionAuditService');
+const employeeApprovals = require('../../services/employeeChangeApprovalService');
 
 // Apply authentication and hierarchy filter
 router.use(authenticate);
@@ -102,11 +103,16 @@ router.post('/create-existing',
     const adminId = req.user.admin_id;
     const ipAddress = req.ip;
 
+    await employeeApprovals.assertScope(req.hrmScope, employeeData.district_id, employeeData.scheme_id);
+    if (await employeeApprovals.enabled()) {
+      const request = await employeeApprovals.submit(req, 'CREATE', employeeData);
+      return res.status(202).json({ success: true, message: 'Employee creation submitted for approval', data: request });
+    }
+
     const result = await employeeOnboardingService.onboardExistingEmployee(
       employeeData,
       adminId,
-      ipAddress,
-      req.hrmScope
+      ipAddress
     );
 
     await adminActionAudit.recordAction(req, {
@@ -160,15 +166,45 @@ router.post('/import-excel',
     // Parse Excel file
     const employees = await parseExcelFile(req.file.buffer);
 
-    // Validate HRM scope
-    validateHRMScope(employees, req.hrmScope);
+    // Validate every row before any direct creation or approval request.
+    for (const employee of employees) {
+      await employeeApprovals.assertScope(req.hrmScope, employee.district_id, employee.scheme_id);
+    }
+
+    if (await employeeApprovals.enabled()) {
+      const db = require('../../../../models');
+      const emails = employees.map(employee => String(employee.email).toLowerCase());
+      if (new Set(emails).size !== emails.length) {
+        throw new ApiError(400, 'Excel contains duplicate employee emails');
+      }
+      const existing = await db.ApplicantMaster.findOne({
+        where: {
+          [db.Sequelize.Op.and]: [
+            db.Sequelize.where(db.Sequelize.fn('lower', db.Sequelize.col('email')), { [db.Sequelize.Op.in]: emails }),
+            { is_deleted: false }
+          ]
+        }
+      });
+      if (existing) throw new ApiError(409, 'Excel contains an existing applicant; approval import supports new employees only');
+      const requests = await db.sequelize.transaction(async transaction => {
+        const created = [];
+        for (const employee of employees) {
+          created.push(await employeeApprovals.submit(req, 'CREATE', employee, null, transaction));
+        }
+        return created;
+      });
+      return res.status(202).json({
+        success: true,
+        message: `${requests.length} employee changes submitted for approval`,
+        data: { requests, count: requests.length }
+      });
+    }
 
     // Import employees
     const result = await employeeOnboardingService.bulkImportExistingEmployees(
       employees,
       req.user.admin_id,
-      req.ip,
-      req.hrmScope
+      req.ip
     );
 
     const createdCount = result.success.filter(item => item.action === 'created').length;
@@ -270,12 +306,19 @@ router.post('/confirm-selected',
     const adminId = req.user.admin_id;
     const ipAddress = req.ip;
 
+    // The selected application, not just the applicant, determines CHRMS scope.
+    await employeeApprovals.submitScopeForSelected(req, applicant_id);
+
+    if (await employeeApprovals.enabled()) {
+      const request = await employeeApprovals.submit(req, 'SELECTED', req.body);
+      return res.status(202).json({ success: true, message: 'Applicant onboarding submitted for approval', data: request });
+    }
+
     const result = await employeeOnboardingService.onboardSelectedApplicant(
       applicant_id,
       employee_data,
       adminId,
-      ipAddress,
-      req.hrmScope
+      ipAddress
     );
 
     await adminActionAudit.recordAction(req, {
