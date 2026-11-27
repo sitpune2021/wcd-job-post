@@ -14,6 +14,14 @@ const { Op } = require('sequelize');
 const { ApiError } = require('../../../middleware/errorHandler');
 const { resolveEmployeeMonthlyPay } = require('../utils/salaryCalculations');
 
+const getHrmLoginUrl = () => {
+  const frontendUrl = process.env.HRM_FRONTEND_URL
+    || process.env.FRONTEND_URL
+    || process.env.APPLICANT_FRONTEND_URL
+    || '';
+  return `${frontendUrl.replace(/\/+$/, '')}/hrm/login?lang=mr`;
+};
+
 /**
  * Parse date from DD/MM/YYYY format to YYYY-MM-DD
  */
@@ -553,7 +561,7 @@ async function sendEmployeeOnboardingEmail(employeeId, adminId, ipAddress, force
       districtName: employee.district?.district_name || 'N/A',
       schemeName: employee.scheme?.scheme_name || 'N/A',
       contractStartDate: employee.contract_start_date,
-      loginUrl: `${process.env.HRM_FRONTEND_URL || process.env.APPLICANT_FRONTEND_URL || process.env.FRONTEND_URL || ''}/login`,
+      loginUrl: getHrmLoginUrl(),
       customMessage: customMessage || 'Welcome to the team!'
     };
 

@@ -42,11 +42,11 @@ async function sendOnboardingEmail(employeeData) {
     <body>
       <div class="container">
         <div class="header">
-          <h1>Welcome to WCD CHRM System</h1>
+          <h1>Welcome to Smart Services CHRM</h1>
         </div>
         <div class="content">
           <h2>Dear ${fullName},</h2>
-          <p>Welcome to the Women and Child Development Department! Your employee profile has been created in our HRM system.</p>
+          <p>Welcome to Smart Services. Your employee profile has been created in our HRM system.</p>
           
           <h3>Your Employment Details:</h3>
           <ul>
@@ -54,7 +54,7 @@ async function sendOnboardingEmail(employeeData) {
             <li><strong>Post:</strong> ${postName} (${postCode})</li>
             <li><strong>District:</strong> ${districtName}</li>
             ${componentName ? `<li><strong>OSC/Hub:</strong> ${componentName}</li>` : ''}
-            <li><strong>Contract Start Date:</strong> ${contractStartDate}</li>
+            <li><strong>Start Date:</strong> ${contractStartDate}</li>
           </ul>
 
           <div class="credentials">
@@ -69,7 +69,7 @@ async function sendOnboardingEmail(employeeData) {
             <ol>
               <li>Login with the credentials above</li>
               <li>You will be required to <strong>change your password</strong></li>
-              <li>You must <strong>upload your Allotment Letter (PDF)</strong></li>
+              <li>You must <strong>upload either your Allotment Letter, Resume, or CV (PDF format)</strong> in the portal.</li>
               <li>Complete your profile information</li>
             </ol>
             <p>You will not be able to access the system until you complete these steps.</p>
@@ -82,8 +82,8 @@ async function sendOnboardingEmail(employeeData) {
           <p style="margin-top: 20px;">If you have any questions or face any issues, please contact your administrator.</p>
         </div>
         <div class="footer">
-          <p>This is an automated email from WCD CHRM System. Please do not reply to this email.</p>
-          <p>&copy; ${new Date().getFullYear()} Women and Child Development Department</p>
+          <p>This is an automated email from Smart Services CHRM. Please do not reply to this email.</p>
+          <p>&copy; ${new Date().getFullYear()} Smart Services</p>
         </div>
       </div>
     </body>
@@ -91,18 +91,18 @@ async function sendOnboardingEmail(employeeData) {
   `;
 
   const textContent = `
-Welcome to WCD CHRM System
+Welcome to Smart Services CHRM
 
 Dear ${fullName},
 
-Welcome to the Women and Child Development Department! Your employee profile has been created in our HRM system.
+Welcome to Smart Services. Your employee profile has been created in our CHRM system.
 
 Your Employment Details:
 - Employee Code: ${employeeCode}
 - Post: ${postName} (${postCode})
 - District: ${districtName}
 ${componentName ? `- OSC/Hub: ${componentName}` : ''}
-- Contract Start Date: ${contractStartDate}
+- Start Date: ${contractStartDate}
 
 Your Login Credentials:
 - Portal URL: ${loginUrl}
@@ -112,7 +112,7 @@ Your Login Credentials:
 IMPORTANT - First Login Steps:
 1. Login with the credentials above
 2. You will be required to change your password
-3. You must upload your Allotment Letter (PDF)
+You must upload either your Allotment Letter, Resume, or CV (in PDF format) to the portal.
 4. Complete your profile information
 
 You will not be able to access the system until you complete these steps.
@@ -120,15 +120,15 @@ You will not be able to access the system until you complete these steps.
 If you have any questions or face any issues, please contact your administrator.
 
 ---
-This is an automated email from WCD CHRM System. Please do not reply to this email.
-© ${new Date().getFullYear()} Women and Child Development Department
+This is an automated email from Smart Services CHRM. Please do not reply to this email.
+© ${new Date().getFullYear()} Smart Services
   `;
 
   try {
     const info = await emailService.transporter.sendMail({
       from: emailService.fromAddress,
       to: email,
-      subject: 'Welcome to WCD CHRM System - Your Account Details',
+      subject: 'Welcome to Smart Services CHRM - Your Account Details',
       text: textContent,
       html: htmlContent
     });
@@ -167,7 +167,7 @@ async function sendPasswordChangeConfirmation(email, fullName) {
         <p>Your password has been changed successfully. You can now access the HRM system with your new password.</p>
         <p>If you did not make this change, please contact your administrator immediately.</p>
         <p style="margin-top: 30px; color: #666; font-size: 12px;">
-          This is an automated email from WCD CHRM System.
+          This is an automated email from Smart Services CHRM.
         </p>
       </div>
     </body>
@@ -178,7 +178,7 @@ async function sendPasswordChangeConfirmation(email, fullName) {
     await emailService.transporter.sendMail({
       from: emailService.fromAddress,
       to: email,
-      subject: 'Password Changed Successfully - WCD CHRM',
+      subject: 'Password Changed Successfully - Smart Services CHRM',
       html: htmlContent
     });
 
