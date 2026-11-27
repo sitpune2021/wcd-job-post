@@ -3,6 +3,7 @@ const { QueryTypes, Op } = require('sequelize');
 const { ApiError } = require('../../../middleware/errorHandler');
 const { canAccessEmployee } = require('../middleware/hrmHierarchy');
 const { normalizeMonthlyPay, resolveEmployeeMonthlyPay } = require('../utils/salaryCalculations');
+const { hasPermission } = require('../../../utils/permissionRegistry');
 const onboarding = require('./employeeOnboardingService');
 
 const SETTING_KEY = 'chrms_employee_approval_enabled';
@@ -21,6 +22,18 @@ const CREATE_FIELDS = new Set([
 const enabled = async () => {
   const row = await db.PortalSetting.findOne({ where: { setting_key: SETTING_KEY } });
   return row?.setting_value === true;
+};
+
+const requiresApproval = async (req) => {
+  if (!await enabled()) return false;
+
+  const user = req.user?.dataValues || req.user || {};
+  const role = user.role_code || user.role;
+  const permissions = Array.isArray(user.permissions) ? user.permissions : [];
+
+  // Approvers and super admins can apply scoped changes directly; keep the
+  // self-approval guard for requests that were submitted by non-approvers.
+  return role !== 'SUPER_ADMIN' && !hasPermission(permissions, 'hrm.employees.approve');
 };
 
 const setEnabled = async (value, adminId) => {
@@ -185,7 +198,7 @@ const list = async (status = 'PENDING', page = 1, limit = 20, search = '') => {
         COALESCE(ep.full_name, ap.full_name, r.requested_data->>'full_name') AS employee_name,
         COALESCE(em.email, am.email, r.requested_data->>'email') AS employee_email,
         COALESCE(au.full_name, au.username) AS requested_by_name,
-        p.post_name, current_post.post_name AS current_post_name,
+        p.post_name, rd.drive_name AS recruitment_drive_name, current_post.post_name AS current_post_name,
         COALESCE(current_rop.full_name, current_roa.full_name) AS current_reporting_officer_name,
         COALESCE(requested_rop.full_name, requested_roa.full_name) AS requested_reporting_officer_name,
         COALESCE(current_rom.email, requested_rom.email) AS reporting_officer_email
@@ -200,6 +213,8 @@ const list = async (status = 'PENDING', page = 1, limit = 20, search = '') => {
       LEFT JOIN ms_admin_users au ON au.admin_id = r.requested_by
       LEFT JOIN ms_post_master p ON CASE WHEN (r.requested_data->>'post_id') ~ '^[0-9]+$'
         THEN (r.requested_data->>'post_id')::integer ELSE e.post_id END = p.post_id
+      LEFT JOIN ms_recruitment_drives rd ON CASE WHEN (r.requested_data->>'recruitment_drive_id') ~ '^[0-9]+$'
+        THEN (r.requested_data->>'recruitment_drive_id')::integer END = rd.recruitment_drive_id
       LEFT JOIN ms_post_master current_post ON current_post.post_id = e.post_id
       LEFT JOIN ms_employee_master current_ro ON current_ro.employee_id = e.reporting_officer_id
       LEFT JOIN ms_applicant_master current_rom ON current_rom.applicant_id = current_ro.applicant_id
@@ -305,4 +320,4 @@ const decide = async (req, requestId, decision, reason) => db.sequelize.transact
   return { request_id: request.request_id, status: decision, applied_employee_id: appliedEmployeeId };
 });
 
-module.exports = { enabled, setEnabled, submit, list, decide, assertScope, submitScopeForSelected };
+module.exports = { enabled, requiresApproval, setEnabled, submit, list, decide, assertScope, submitScopeForSelected };

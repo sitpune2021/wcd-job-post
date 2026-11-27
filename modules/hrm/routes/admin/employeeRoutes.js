@@ -281,7 +281,7 @@ router.patch('/:employeeId/status',
       if (!canAccessEmployee(before, req.hrmScope)) {
         throw new ApiError(403, 'Employee is outside your CHRMS scope');
       }
-      if (await employeeApprovals.enabled()) {
+      if (await employeeApprovals.requiresApproval(req)) {
         const request = await employeeApprovals.submit(req, 'STATUS', req.body, employeeId);
         return res.status(202).json({ success: true, message: 'Status change submitted for approval', data: request });
       }
@@ -406,7 +406,7 @@ router.put('/:employeeId',
         req.body.district_id ?? employee.district_id,
         req.body.scheme_id ?? employee.scheme_id);
     }
-    if (await employeeApprovals.enabled()) {
+    if (await employeeApprovals.requiresApproval(req)) {
       const request = await employeeApprovals.submit(req, 'EDIT', req.body, employeeId);
       return res.status(202).json({ success: true, message: 'Employee change submitted for approval', data: request });
     }

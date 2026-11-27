@@ -104,7 +104,7 @@ router.post('/create-existing',
     const ipAddress = req.ip;
 
     await employeeApprovals.assertScope(req.hrmScope, employeeData.district_id, employeeData.scheme_id);
-    if (await employeeApprovals.enabled()) {
+    if (await employeeApprovals.requiresApproval(req)) {
       const request = await employeeApprovals.submit(req, 'CREATE', employeeData);
       return res.status(202).json({ success: true, message: 'Employee creation submitted for approval', data: request });
     }
@@ -171,7 +171,7 @@ router.post('/import-excel',
       await employeeApprovals.assertScope(req.hrmScope, employee.district_id, employee.scheme_id);
     }
 
-    if (await employeeApprovals.enabled()) {
+    if (await employeeApprovals.requiresApproval(req)) {
       const db = require('../../../../models');
       const emails = employees.map(employee => String(employee.email).toLowerCase());
       if (new Set(emails).size !== emails.length) {
@@ -309,7 +309,7 @@ router.post('/confirm-selected',
     // The selected application, not just the applicant, determines CHRMS scope.
     await employeeApprovals.submitScopeForSelected(req, applicant_id);
 
-    if (await employeeApprovals.enabled()) {
+    if (await employeeApprovals.requiresApproval(req)) {
       const request = await employeeApprovals.submit(req, 'SELECTED', req.body);
       return res.status(202).json({ success: true, message: 'Applicant onboarding submitted for approval', data: request });
     }
