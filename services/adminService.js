@@ -425,7 +425,7 @@ class AdminService {
    * @returns {Promise<Object>} - Updated user
    */
   async updateUser(userId, data, currentUser) {
-      const { full_name, email, mobile_no, role_id, district_id, scheme_id, scheme_type_id, linked_employee_id, is_active, password, review_batch_start, review_batch_end } = data;
+      const { username, full_name, email, mobile_no, role_id, district_id, scheme_id, scheme_type_id, linked_employee_id, is_active, password, review_batch_start, review_batch_end } = data;
       const hasSchemeIdsPayload = Object.prototype.hasOwnProperty.call(data, 'scheme_ids');
       const hasSchemeTypeIdPayload = Object.prototype.hasOwnProperty.call(data, 'scheme_type_id');
       const hasDistrictIdsPayload = Object.prototype.hasOwnProperty.call(data, 'district_ids');
@@ -508,6 +508,26 @@ class AdminService {
         updateData.review_batch_end = review_batch_end;
       }
 
+      const isNewEmployeeLink = linked_employee_id && Number(linked_employee_id) !== Number(user.linked_employee_id);
+      if (!isNewEmployeeLink && username !== undefined && username !== user.username) {
+        const nextUsername = typeof username === 'string' ? username.trim() : '';
+        if (nextUsername.length < 3 || nextUsername.length > 50) {
+          throw new ApiError(400, 'Username must be between 3 and 50 characters');
+        }
+        if (nextUsername !== user.username) {
+          const existingUsername = await AdminUser.findOne({
+            where: {
+              admin_id: { [Op.ne]: userId },
+              [Op.and]: db.sequelize.where(db.sequelize.fn('LOWER', db.sequelize.col('username')), nextUsername.toLowerCase())
+            },
+            attributes: ['admin_id'],
+            transaction
+          });
+          if (existingUsername) throw new ApiError(409, 'Username already exists');
+          updateData.username = nextUsername;
+        }
+      }
+
       // Handle employee linking
       if (linked_employee_id) {
         try {
@@ -517,8 +537,8 @@ class AdminService {
           const employee = await fetchLinkedEmployeeDetails(linked_employee_id);
           const linkedFields = buildLinkedAdminFields(employee, full_name || user.full_name);
           
-          // Check if username already exists (exclude current user)
-          const existingUser = await AdminUser.findOne({
+          // Only a new link takes its username from the employee record.
+          const existingUser = isNewEmployeeLink && await AdminUser.findOne({
             where: { 
               username: linkedFields.username, 
               admin_id: { [Op.ne]: userId } // Exclude current user
@@ -537,7 +557,7 @@ class AdminService {
           }
           
           // Override fields with employee data
-          updateData.username = linkedFields.username;
+          if (isNewEmployeeLink) updateData.username = linkedFields.username;
           updateData.email = linkedFields.email;
           updateData.full_name = linkedFields.full_name;
           const linkedPlainPassword = linkedFields.plain_password || linkedFields.plain_temp_password;
