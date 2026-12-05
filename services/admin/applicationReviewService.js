@@ -54,7 +54,7 @@ const statusLabelMr = (status) => ({
  */
 const getActivePostsWithCounts = async (filters = {}) => {
   try {
-    const reviewDrive = await require('../recruitmentDriveService').getDriveForRead(filters.recruitment_drive_id);
+    const reviewDrive = await require('../recruitmentDriveService').getAdminDriveForRead(filters.recruitment_drive_id, filters.adminUser);
     if (!reviewDrive) return [];
     // Create cache key
     // Cache removed - always query fresh
@@ -65,14 +65,15 @@ const getActivePostsWithCounts = async (filters = {}) => {
     };
 
     const scopedSchemeId = filters.adminUser?.scheme_id || filters.scheme_id;
-    const scopedDistrictId = filters.adminUser?.district_id || filters.district_id;
+    const { districtScope, districtCondition } = require('../../utils/recruitmentVisibility');
+    const districts = districtScope(filters.adminUser, filters.district_id);
 
     if (scopedSchemeId) {
       whereClause.scheme_id = scopedSchemeId;
     }
 
-    if (scopedDistrictId) {
-      whereClause.district_id = scopedDistrictId;
+    if (districts.length) {
+      whereClause.district_id = districtCondition(districts);
     }
     if (filters.scheme_type_id) {
       whereClause['$scheme.schemeType.scheme_type_id$'] = filters.scheme_type_id;
@@ -165,8 +166,10 @@ const getActivePostsWithCounts = async (filters = {}) => {
       ]
     });
     const latestRunByPost = new Map();
+    const publishedPostIds = new Set();
     meritRuns.forEach((run) => {
       if (!latestRunByPost.has(run.post_id)) latestRunByPost.set(run.post_id, run.toJSON());
+      if (run.status === 'PUBLISHED') publishedPostIds.add(run.post_id);
     });
 
     const countsMap = countRows.reduce((acc, row) => {
@@ -188,6 +191,7 @@ const getActivePostsWithCounts = async (filters = {}) => {
         total_count: 0
       };
       postJson.latest_merit_run = latestRunByPost.get(post.post_id) || null;
+      postJson.has_published_merit = publishedPostIds.has(post.post_id);
       postJson.review_ready = latestRunByPost.has(post.post_id);
       postJson.recruitment_drive = {
         recruitment_drive_id: reviewDrive.recruitment_drive_id,
@@ -225,11 +229,12 @@ const getApplicationsForPost = async (postId, filters = {}) => {
       search,
       page = 1,
       limit = 50,
-      adminUser
+      adminUser, exportBatch
     } = filters;
-    const scopedDistrictId = adminUser?.district_id || district_id;
+    const { districtScope, districtCondition } = require('../../utils/recruitmentVisibility');
+    const districts = districtScope(adminUser, district_id);
     const scopedSchemeId = adminUser?.scheme_id || null;
-    const reviewDrive = await require('../recruitmentDriveService').getDriveForRead(filters.recruitment_drive_id);
+    const reviewDrive = await require('../recruitmentDriveService').getAdminDriveForRead(filters.recruitment_drive_id, adminUser);
     if (!reviewDrive) {
       return {
         applications: [],
@@ -246,7 +251,7 @@ const getApplicationsForPost = async (postId, filters = {}) => {
         post_id: postId,
         recruitment_drive_id: reviewDrive.recruitment_drive_id,
         is_deleted: false,
-        ...(scopedDistrictId ? { district_id: scopedDistrictId } : {}),
+        ...(districts.length ? { district_id: districtCondition(districts) } : {}),
         ...(scopedSchemeId ? { scheme_id: scopedSchemeId } : {})
       },
       include: [
@@ -272,23 +277,38 @@ const getApplicationsForPost = async (postId, filters = {}) => {
       is_deleted: { [Op.ne]: true },
       declaration_accepted: true,
       submitted_at: { [Op.ne]: null },
-      ...(scopedDistrictId ? { district_id: scopedDistrictId } : {})
+      ...(districts.length ? { district_id: districtCondition(districts) } : {})
     };
 
-    const totalSubmittedApplications = await Application.count({
+    const totalSubmittedApplications = exportBatch ? null : await Application.count({
       where: submittedApplicationWhere
     });
 
-    const finalDistrictId = parseInt(scopedDistrictId, 10) || postDetails.district_id;
+    const finalDistrictId = Number(district_id) || postDetails.district_id;
     const latestRun = await db.MeritGenerationRun.findOne({
       where: {
         post_id: postId,
         recruitment_drive_id: reviewDrive.recruitment_drive_id,
         district_id: finalDistrictId,
-        status: { [Op.in]: ['COMPLETED', 'PUBLISHED'] }
+        status: { [Op.in]: ['COMPLETED', 'PUBLISHED'] },
+        ...(exportBatch?.runId ? { merit_run_id: exportBatch.runId } : {})
       },
       order: [['run_number', 'DESC']]
     });
+
+    if (exportBatch) {
+      const limitedByRank = Boolean(adminUser?.review_batch_start && adminUser?.review_batch_end);
+      if (!latestRun && (limitedByRank || exportBatch.runId)) return { applications: [] };
+      if (latestRun) exportBatch.runId = latestRun.merit_run_id;
+      return getAllApplications({
+        post_id: postId, recruitment_drive_id: reviewDrive.recruitment_drive_id,
+        district_id: finalDistrictId, adminUser, search, limit, exportBatch,
+        exportMerit: latestRun ? {
+          merit_run_id: latestRun.merit_run_id,
+          ...(limitedByRank ? { rank: { [Op.between]: [adminUser.review_batch_start, adminUser.review_batch_end] } } : {})
+        } : null
+      });
+    }
 
     const lightPost = {
       post_name: postDetails.post_name,
@@ -316,6 +336,10 @@ const getApplicationsForPost = async (postId, filters = {}) => {
         pagination: { page: Number(page), limit: Number(limit), total: 0, totalPages: 0 }
       };
     }
+    const meritWhere = { merit_run_id: latestRun.merit_run_id };
+    if (adminUser?.review_batch_start && adminUser?.review_batch_end) {
+      meritWhere.rank = { [Op.between]: [adminUser.review_batch_start, adminUser.review_batch_end] };
+    }
 
     // Build where clause - ONLY truly submitted applications
     const whereClause = {
@@ -334,8 +358,8 @@ const getApplicationsForPost = async (postId, filters = {}) => {
       }
     }
 
-    if (scopedDistrictId) {
-      whereClause.district_id = scopedDistrictId;
+    if (districts.length) {
+      whereClause.district_id = districtCondition(districts);
     }
 
     // Build applicant search if provided
@@ -359,8 +383,6 @@ const getApplicationsForPost = async (postId, filters = {}) => {
       is_filtered: false,
       note: 'No rank range assigned - sees all applications'
     };
-    let queryOffset = offset;
-    let queryLimit = parseInt(limit);
 
     if (adminUser?.review_batch_start && adminUser?.review_batch_end) {
       const startRank = adminUser.review_batch_start;
@@ -373,8 +395,6 @@ const getApplicationsForPost = async (postId, filters = {}) => {
         is_filtered: true,
         note: 'Global rank range - applies to all posts'
       };
-      queryOffset = (startRank - 1) + offset;
-      queryLimit = Math.max(0, Math.min(parseInt(limit), batchSize - offset));
     }
 
     // Get total count
@@ -390,7 +410,7 @@ const getApplicationsForPost = async (postId, filters = {}) => {
         model: db.MeritList,
         as: 'merit',
         required: true,
-        where: { merit_run_id: latestRun.merit_run_id },
+        where: meritWhere,
         attributes: []
       }],
       distinct: true
@@ -408,7 +428,7 @@ const getApplicationsForPost = async (postId, filters = {}) => {
           model: db.MeritList,
           as: 'merit',
           required: true,
-          where: { merit_run_id: latestRun.merit_run_id },
+          where: meritWhere,
           attributes: ['rank', 'score', 'preference_rank']
         },
         { model: PostMaster, as: 'post', required: false },
@@ -416,7 +436,7 @@ const getApplicationsForPost = async (postId, filters = {}) => {
           model: db.ApplicantMaster,
           as: 'applicant',
           required: false,
-          attributes: { exclude: ['password_hash', 'password_reset_token', 'password_reset_token_expires_at', 'activation_token', 'activation_token_expires_at'] },
+          attributes: ['applicant_id', 'email', 'mobile_no', 'applicant_no'],
           include: [
             { model: db.ApplicantPersonal, as: 'personal', required: false },
             {
@@ -455,8 +475,8 @@ const getApplicationsForPost = async (postId, filters = {}) => {
       order: [
         [{ model: db.MeritList, as: 'merit' }, 'rank', 'ASC']
       ],
-      limit: queryLimit,
-      offset: queryOffset,
+      limit: parseInt(limit, 10),
+      offset,
       subQuery: false
     });
 
@@ -471,9 +491,7 @@ const getApplicationsForPost = async (postId, filters = {}) => {
     });
 
     const paginatedApplications = applicationsWithScores;
-    const filteredTotal = batchInfo.is_filtered
-      ? Math.max(0, Math.min(batchInfo.batch_size, totalCount - batchInfo.batch_start + 1))
-      : totalCount;
+    const filteredTotal = totalCount;
 
     // Get status summary for this post (only submitted applications)
     const [statusSummary] = await db.sequelize.query(`
@@ -488,12 +506,15 @@ const getApplicationsForPost = async (postId, filters = {}) => {
           FROM ms_merit_lists ml
           WHERE ml.application_id = ms_applications.application_id
             AND ml.merit_run_id = :meritRunId
+          AND (:batchStart IS NULL OR ml.rank BETWEEN :batchStart AND :batchEnd)
         )
       GROUP BY status
     `, { replacements: {
       postId,
       recruitmentDriveId: reviewDrive.recruitment_drive_id,
-      meritRunId: latestRun.merit_run_id
+      meritRunId: latestRun.merit_run_id,
+      batchStart: batchInfo.batch_start,
+      batchEnd: batchInfo.batch_end
     } });
 
     const statusKeys = [
@@ -702,18 +723,21 @@ const getAllApplications = async (filters = {}) => {
       search,
       page = 1,
       limit = 50,
-      adminUser
+      adminUser, exportBatch
     } = filters;
-    const scopedDistrictId = adminUser?.district_id || district_id;
+    const { districtScope, districtCondition } = require('../../utils/recruitmentVisibility');
+    const districts = districtScope(adminUser, district_id);
     const scopedSchemeId = adminUser?.scheme_id || null;
 
-    const whereClause = {};
-    if (String(filters.all_drives) !== 'true') {
-      const reviewDrive = await require('../recruitmentDriveService').getDriveForRead(filters.recruitment_drive_id);
-      if (reviewDrive) {
-        whereClause.recruitment_drive_id = reviewDrive.recruitment_drive_id;
-      }
+    const whereClause = { is_deleted: { [Op.not]: true } };
+    const { canSeeLegacyDrive, nonLegacyDriveCondition } = require('../../utils/recruitmentVisibility');
+    if (filters.recruitment_drive_id || String(filters.all_drives) !== 'true') {
+      const reviewDrive = await require('../recruitmentDriveService').getAdminDriveForRead(filters.recruitment_drive_id, adminUser);
+      whereClause.recruitment_drive_id = reviewDrive?.recruitment_drive_id ?? -1;
+    } else if (!canSeeLegacyDrive(adminUser)) {
+      whereClause.recruitment_drive_id = nonLegacyDriveCondition(db.sequelize);
     }
+    if (exportBatch?.beforeId) whereClause.application_id = { [Op.lt]: exportBatch.beforeId };
 
     if (status) {
       if (Array.isArray(status)) {
@@ -727,8 +751,8 @@ const getAllApplications = async (filters = {}) => {
       whereClause.post_id = post_id;
     }
 
-    if (scopedDistrictId) {
-      whereClause.district_id = scopedDistrictId;
+    if (districts.length) {
+      whereClause.district_id = districtCondition(districts);
     }
     if (scopedSchemeId) {
       whereClause['$post.scheme_id$'] = scopedSchemeId;
@@ -742,7 +766,7 @@ const getAllApplications = async (filters = {}) => {
       model: ApplicantMaster,
       as: 'applicant',
       required: false,
-      attributes: ['applicant_id'],
+      attributes: exportBatch ? ['applicant_id', 'email', 'mobile_no'] : ['applicant_id'],
       include: [
         { model: ApplicantPersonal, as: 'personal', required: false, attributes: ['full_name'] },
         {
@@ -775,11 +799,18 @@ const getAllApplications = async (filters = {}) => {
       ];
     }
 
-    const { count, rows } = await Application.findAndCountAll({
+    const query = {
       where: whereClause,
       attributes: ['application_id', 'application_no', 'status', 'submitted_at', 'applicant_id', 'post_id', 'district_id'],
       include: [
         ...searchInclude,
+        ...(filters.exportMerit ? [{
+          model: db.MeritList,
+          as: 'merit',
+          required: Boolean(filters.exportMerit.rank),
+          where: filters.exportMerit,
+          attributes: ['rank', 'preference_rank']
+        }] : []),
         { 
           model: PostMaster, 
           as: 'post', 
@@ -801,12 +832,14 @@ const getAllApplications = async (filters = {}) => {
         },
         { model: DistrictMaster, as: 'district', attributes: ['district_id', 'district_name'], required: false }
       ],
-      order: [['created_at', 'DESC']],
+      order: exportBatch ? [['application_id', 'DESC']] : [['created_at', 'DESC'], ['application_id', 'DESC']],
       limit,
       offset,
       distinct: true,
       subQuery: false
-    });
+    };
+    if (exportBatch) return { applications: await Application.findAll(query) };
+    const { count, rows } = await Application.findAndCountAll(query);
 
     // Get overall status summary
     const statusSummaryIncludes = [];

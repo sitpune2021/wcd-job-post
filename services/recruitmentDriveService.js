@@ -2,6 +2,7 @@ const db = require('../models');
 const { Op, QueryTypes } = require('sequelize');
 const { ApiError } = require('../middleware/errorHandler');
 const logger = require('../config/logger');
+const { LEGACY_DRIVE_CODE, canSeeLegacyDrive, visibleDriveWhere, parseDriveId } = require('../utils/recruitmentVisibility');
 
 const ACTIVE_STATUSES = ['OPEN', 'APPLICATION_CLOSED', 'MERIT_GENERATED', 'SELECTION'];
 const IST_OFFSET_MS = 330 * 60 * 1000;
@@ -54,6 +55,17 @@ const getDriveForRead = async (driveId = null, options = {}) => {
   });
 };
 
+const getAdminDriveForRead = async (driveId, user) => {
+  const id = parseDriveId(driveId);
+  const where = visibleDriveWhere(user);
+  const drive = await db.RecruitmentDrive.findOne({
+    where: id ? { ...where, recruitment_drive_id: id } : where,
+    order: [['is_active', 'DESC'], ['created_at', 'DESC'], ['recruitment_drive_id', 'DESC']]
+  });
+  if (id && !drive) throw new ApiError(404, 'Recruitment drive not found');
+  return drive;
+};
+
 const requireActiveDrive = async (options = {}) => {
   const drive = await getActiveDrive(options);
   if (!drive) throw new ApiError(409, 'No active recruitment drive is configured');
@@ -104,7 +116,14 @@ const recordHistory = async (drive, action, adminId, oldStatus, remarks, metadat
   }, { transaction });
 };
 
-const listDrives = async () => {
+const listDrives = async (user, compact = false) => {
+  if (compact) {
+    return db.RecruitmentDrive.findAll({
+      where: visibleDriveWhere(user),
+      attributes: ['recruitment_drive_id', 'drive_code', 'drive_name', 'status', 'is_active'],
+      order: [['created_at', 'DESC'], ['recruitment_drive_id', 'DESC']]
+    });
+  }
   return db.sequelize.query(`
     SELECT
       rd.*,
@@ -155,8 +174,9 @@ const listDrives = async () => {
       FROM ms_merit_generation_runs
       GROUP BY recruitment_drive_id
     ) merit ON merit.recruitment_drive_id = rd.recruitment_drive_id
+    WHERE (:includeLegacy OR rd.drive_code <> :legacyDriveCode)
     ORDER BY rd.created_at DESC, rd.recruitment_drive_id DESC
-  `, { type: QueryTypes.SELECT });
+  `, { type: QueryTypes.SELECT, replacements: { includeLegacy: canSeeLegacyDrive(user), legacyDriveCode: LEGACY_DRIVE_CODE } });
 };
 
 const createDrive = async (data, adminId) => {
@@ -653,6 +673,7 @@ module.exports = {
   ACTIVE_STATUSES,
   getActiveDrive,
   getDriveForRead,
+  getAdminDriveForRead,
   requireActiveDrive,
   assertRegistrationOpen,
   followsRegistrationWindow,

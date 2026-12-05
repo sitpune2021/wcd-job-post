@@ -267,7 +267,7 @@ router.post('/merit/:post_id', requirePermission(['applications.final_select']),
  * @desc Get merit list for a post (optionally filtered by district)
  * @access Private (Admin)
  */
-router.get('/merit/:post_id', auditLog('VIEW_MERIT_LIST'), async (req, res, next) => {
+router.get('/merit/:post_id(\\d+)', requirePermission('applications.view'), auditLog('VIEW_MERIT_LIST'), async (req, res, next) => {
   try {
     const { district_id } = req.query;
     const meritList = await adminService.getMeritList(district_id || null, req.params.post_id, req.user);
@@ -282,7 +282,7 @@ router.get('/merit/:post_id', auditLog('VIEW_MERIT_LIST'), async (req, res, next
  * @desc Export merit list (Excel/PDF) - placeholder
  * @access Private (Admin)
  */
-router.get('/merit/export', auditLog('EXPORT_MERIT_LIST'), async (req, res, next) => {
+router.get('/merit/export', requirePermission('applications.export'), requirePermission('applications.view'), auditLog('EXPORT_MERIT_LIST'), async (req, res, next) => {
   try {
     const { format, district_id, post_id } = req.query;
 

@@ -82,6 +82,7 @@ const initializePassport = () => {
             user.dataValues.role_code = user.role?.role_code || jwtPayload.role;
 
             const dbPermissions = user.role?.permissions?.map(p => p.permission_code) || [];
+            user.dataValues.direct_permissions = dbPermissions;
             const tokenPermissions = Array.isArray(jwtPayload.permissions) ? jwtPayload.permissions : [];
             // Merge and dedupe permissions from DB and token
             user.dataValues.permissions = Array.from(new Set([...dbPermissions, ...tokenPermissions]));
@@ -228,13 +229,17 @@ const requirePermission = (permissions) => {
     const districtRoles = ['DISTRICT_ADMIN', 'VERIFICATION_OFFICER', 'MERIT_OFFICER'];
     const userRoleForDistrict = req.user.dataValues?.role_code || req.user.role;
     if (districtRoles.includes(userRoleForDistrict) && req.user.district_id) {
+      const recruitmentRoute = /\/admin\/(?:applicants|review|reports|dashboard|recruitment-exports)(?:\/|$)/.test(req.baseUrl);
+      const allowedDistricts = recruitmentRoute
+        ? require('../utils/recruitmentVisibility').assignedDistricts(req.user)
+        : [Number(req.user.district_id)];
       // For district-specific endpoints that include district_id parameter
-      if (req.params.district_id && parseInt(req.params.district_id) !== req.user.district_id) {
+      if (req.params.district_id && !allowedDistricts.includes(Number(req.params.district_id))) {
         return next(new ApiError(403, 'Access restricted to your assigned district only'));
       }
       
       // For district-specific endpoints that include district_id in query
-      if (req.query.district_id && parseInt(req.query.district_id) !== req.user.district_id) {
+      if (req.query.district_id && !allowedDistricts.includes(Number(req.query.district_id))) {
         return next(new ApiError(403, 'Access restricted to your assigned district only'));
       }
     }

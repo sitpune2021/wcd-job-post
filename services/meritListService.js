@@ -18,9 +18,9 @@ const compareMeritEntries = (a, b) => {
     || (b.factors.ageScore - a.factors.ageScore);
   if (factorDifference !== 0) return factorDifference;
 
-  const submittedDifference = new Date(a.submittedAt || 0) - new Date(b.submittedAt || 0);
+  const submittedDifference = new Date(a.score_snapshot.submitted_at || 0) - new Date(b.score_snapshot.submitted_at || 0);
   if (submittedDifference !== 0) return submittedDifference;
-  return String(a.applicationNo || '').localeCompare(String(b.applicationNo || ''), undefined, {
+  return String(a.score_snapshot.application_no || '').localeCompare(String(b.score_snapshot.application_no || ''), undefined, {
     numeric: true,
     sensitivity: 'base'
   });
@@ -238,7 +238,8 @@ class MeritListService {
         include: [{
           model: db.ApplicantMaster,
           as: 'applicant',
-          include: [{ model: db.ApplicantPersonal, as: 'personal' }]
+          attributes: ['applicant_id', 'applicant_no'],
+          include: [{ model: db.ApplicantPersonal, as: 'personal', attributes: ['full_name'] }]
         }]
       }],
       order: [['rank', 'ASC']],

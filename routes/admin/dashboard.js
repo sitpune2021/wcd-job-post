@@ -14,9 +14,9 @@ router.get(
   authenticate,
   requirePermission(['dashboard.view', 'posts.view', 'applications.view']),
   auditLog('VIEW_DASHBOARD_RECRUITMENT_DRIVES'),
-  async (_req, res, next) => {
+  async (req, res, next) => {
     try {
-      const drives = await dashboardService.getRecruitmentDrives();
+      const drives = await dashboardService.getRecruitmentDrives(req.user);
       return ApiResponse.success(res, drives, 'Dashboard recruitment drives retrieved successfully');
     } catch (error) {
       next(error);
@@ -31,7 +31,7 @@ router.get(
   auditLog('VIEW_DASHBOARD_SUMMARY'),
   async (req, res, next) => {
     try {
-      const summary = await dashboardService.getSummaryByDistrict(req.query.recruitment_drive_id);
+      const summary = await dashboardService.getSummaryByDistrict(req.query.recruitment_drive_id, req.user);
       return ApiResponse.success(res, summary, 'Dashboard summary retrieved successfully');
     } catch (error) {
       next(error);

@@ -8,6 +8,7 @@ const router = express.Router();
 router.use('/applicants', require('./applicants'));
 router.use('/dashboard', require('./dashboard'));
 router.use('/recruitment-drives', require('./recruitmentDrives'));
+router.use('/recruitment-exports', require('./recruitmentExports'));
 router.use('/portal-settings', require('./portalSettings'));
 router.use('/notifications', require('./notifications'));
 

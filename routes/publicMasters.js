@@ -534,13 +534,28 @@ router.get("/posts", async (req, res, next) => {
       parseInt(req.query.limit, 10) > 0 ? parseInt(req.query.limit, 10) : 20;
     const offset = (page - 1) * limit;
 
+    const now = new Date();
+    if (!activeDrive || activeDrive.status !== "OPEN" || !activeDrive.applications_open ||
+      (activeDrive.application_start_at && now < new Date(activeDrive.application_start_at)) ||
+      (activeDrive.application_end_at && now > new Date(activeDrive.application_end_at))) {
+      return res.json({
+        success: true,
+        message: "Posts retrieved successfully",
+        data: { posts: [], pagination: { page, limit, total: 0, totalPages: 0 } },
+      });
+    }
+
+    const today = new Date(now.getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
     const where = {
       is_active: true,
       is_deleted: false,
+      is_closed: { [Op.not]: true },
+      recruitment_drive_id: activeDrive.recruitment_drive_id,
+      [Op.and]: [
+        { [Op.or]: [{ opening_date: null }, { opening_date: { [Op.lte]: today } }] },
+        { [Op.or]: [{ closing_date: null }, { closing_date: { [Op.gte]: today } }] },
+      ],
     };
-    if (activeDrive) {
-      where.recruitment_drive_id = activeDrive.recruitment_drive_id;
-    }
 
     if (scheme_id) {
       where.scheme_id = scheme_id;
@@ -657,17 +672,9 @@ router.get("/posts", async (req, res, next) => {
       const row = p.toJSON();
       const { experience_text, ...rest } = row;
       const minExperienceMonths = row.min_experience_months ?? 0;
-      const now = new Date();
-      const applicationsAvailable = Boolean(
-        activeDrive &&
-        activeDrive.status === "OPEN" &&
-        activeDrive.applications_open &&
-        (!activeDrive.application_start_at || now >= new Date(activeDrive.application_start_at)) &&
-        (!activeDrive.application_end_at || now <= new Date(activeDrive.application_end_at))
-      );
       return {
         ...rest,
-        is_open: applicationsAvailable && Boolean(row.is_active),
+        is_open: true,
         min_experience_months: minExperienceMonths,
         post_name_en: row.post_name,
         post_name_mr: row.post_name_mr,

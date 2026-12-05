@@ -9,6 +9,7 @@ const cronService = require('../../services/cronService');
 const documentVerificationService = require('../../services/documentVerificationService');
 const provisionalSelectionService = require('../../services/provisionalSelectionService');
 const { APPLICATION_STATUS } = require('../../constants/applicationStatus');
+const { districtScope } = require('../../utils/recruitmentVisibility');
 const {
   toBool,
   buildFileUrl,
@@ -82,9 +83,9 @@ const stageReportColumns = [
 router.use(authenticate);
 
 const assertAssignedScope = (req, resource, resourceLabel) => {
-  const assignedDistrictId = req.user?.district_id;
+  const districts = districtScope(req.user);
   const assignedSchemeId = req.user?.scheme_id;
-  if (assignedDistrictId && Number(resource?.district_id) !== Number(assignedDistrictId)) {
+  if (districts.length && !districts.includes(Number(resource?.district_id))) {
     throw new ApiError(403, `${resourceLabel} is outside your assigned district`);
   }
   if (assignedSchemeId && Number(resource?.scheme_id) !== Number(assignedSchemeId)) {
@@ -96,10 +97,15 @@ router.param('postId', async (req, _res, next, postId) => {
   try {
     const post = await require('../../models').PostMaster.findOne({
       where: { post_id: postId, is_deleted: false },
-      attributes: ['post_id', 'district_id', 'scheme_id']
+      attributes: ['post_id', 'district_id', 'scheme_id', 'recruitment_drive_id']
     });
     if (!post) throw new ApiError(404, 'Post not found');
     assertAssignedScope(req, post, 'Post');
+    districtScope(req.user, req.query.district_id ?? req.body?.district_id);
+    if (req.body?.district_id) districtScope(req.user, req.body.district_id);
+    if (post.recruitment_drive_id) {
+      await require('../../services/recruitmentDriveService').getAdminDriveForRead(post.recruitment_drive_id, req.user);
+    }
     next();
   } catch (error) {
     next(error);
@@ -111,7 +117,7 @@ router.param('id', async (req, _res, next, applicationId) => {
     const models = require('../../models');
     const application = await models.Application.findOne({
       where: { application_id: applicationId, is_deleted: false },
-      attributes: ['application_id', 'district_id'],
+      attributes: ['application_id', 'district_id', 'recruitment_drive_id'],
       include: [{
         model: models.PostMaster,
         as: 'post',
@@ -124,6 +130,9 @@ router.param('id', async (req, _res, next, applicationId) => {
       district_id: application.district_id,
       scheme_id: application.post?.scheme_id
     }, 'Application');
+    if (req.method !== 'GET' && application.recruitment_drive_id) {
+      await require('../../services/recruitmentDriveService').getAdminDriveForRead(application.recruitment_drive_id, req.user);
+    }
     next();
   } catch (error) {
     next(error);
@@ -199,7 +208,6 @@ router.get('/posts/:postId/applications', requirePermission('applications.view')
       status: req.query.status,
       district_id: req.query.district_id,
       recruitment_drive_id: req.query.recruitment_drive_id,
-      all_drives: req.query.all_drives,
       search: req.query.search,
       page: req.query.page,
       limit: req.query.limit,
@@ -236,6 +244,7 @@ router.get('/applications', requirePermission('applications.view'), auditLog('VI
       post_id: req.query.post_id,
       district_id: req.query.district_id,
       recruitment_drive_id: req.query.recruitment_drive_id,
+      all_drives: req.query.all_drives,
       search: req.query.search,
       page: req.query.page,
       limit: req.query.limit,
@@ -427,6 +436,17 @@ router.post('/applications/bulk-action', requirePermission('applications.edit'),
     
     if (!action) {
       throw ApiError.badRequest('action is required (ON_HOLD, SELECTED, or REJECTED)');
+    }
+
+    const models = require('../../models');
+    const rows = await models.Application.findAll({
+      where: { application_id: application_ids, is_deleted: false },
+      attributes: ['district_id', 'recruitment_drive_id'],
+      include: [{ model: models.PostMaster, as: 'post', attributes: ['scheme_id'], required: true }]
+    });
+    for (const row of rows) assertAssignedScope(req, { district_id: row.district_id, scheme_id: row.post.scheme_id }, 'Application');
+    for (const driveId of new Set(rows.map(row => row.recruitment_drive_id).filter(Boolean))) {
+      await require('../../services/recruitmentDriveService').getAdminDriveForRead(driveId, req.user);
     }
     
     const result = await applicationReviewService.bulkUpdateStatus(

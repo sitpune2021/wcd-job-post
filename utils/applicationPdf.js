@@ -655,7 +655,7 @@ const buildApplicationPdfHtml = (req, application, options = {}) => {
       <div class="declaration-card">
         <p class="declaration-heading">स्वयं घोषणापत्र</p>
         <p class="declaration-body">
-          मी, <b>${escapeHtml(fullName)}</b>, याद्वारे घोषित करतो / करते की, महिला व बालविकास विभागा अंतर्गत अत्यंत तात्पुरत्या स्वरूपात करार पद्धतीने <b>${escapeHtml(postName)}</b> या पदासाठी सादर केलेला अर्ज आणि त्यासोबत जोडलेली सर्व कागदपत्रे माझ्या माहितीनुसार खरी अचूक आणि सत्य आहे.
+          मी, <b>${escapeHtml(fullName)}</b>, याद्वारे घोषित करतो / करते की, स्मार्ट सर्विसेस अंतर्गत अत्यंत तात्पुरत्या स्वरूपात करार पद्धतीने <b>${escapeHtml(postName)}</b> या पदासाठी सादर केलेला अर्ज आणि त्यासोबत जोडलेली सर्व कागदपत्रे माझ्या माहितीनुसार खरी अचूक आणि सत्य आहे.
         </p>
         <p class="declaration-title" style="font-size:13px; font-weight:600; margin: 0 0 6px 0;">मी हे देखील घोषित करतो / करते की:</p>
         <ol class="declaration-points">

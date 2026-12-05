@@ -12,6 +12,29 @@ const profileService = require('../applicant/profileService');
 const { batchGetDashboards } = require('./applicantDashboardBatcher');
 const { ApiError } = require('../../middleware/errorHandler');
 const { getRelativePath } = require('../../utils/fileUpload');
+const { LEGACY_DRIVE_CODE, canSeeLegacyDrive, nonLegacyDriveIds, parseDriveId, districtScope } = require('../../utils/recruitmentVisibility');
+const applicantDistrictFilter = `
+  AND (EXISTS (SELECT 1 FROM ms_applicant_address addr
+    WHERE addr.applicant_id = am.applicant_id AND addr.is_deleted IS NOT TRUE
+      AND COALESCE(addr.permanent_district_id, addr.district_id) IN (:districts))
+    OR EXISTS (SELECT 1 FROM ms_applications scoped
+      WHERE scoped.applicant_id = am.applicant_id AND scoped.is_deleted IS NOT TRUE
+        AND scoped.district_id IN (:districts))
+    OR EXISTS (SELECT 1 FROM ms_employee_master scoped_employee
+      WHERE scoped_employee.applicant_id = am.applicant_id AND scoped_employee.is_deleted IS NOT TRUE
+        AND scoped_employee.district_id IN (:districts)))`;
+
+const assertApplicantDistrictAccess = async (ids, user) => {
+  const districts = districtScope(user);
+  if (!districts.length) return;
+  const applicantIds = [...new Set(ids.map(Number))];
+  if (applicantIds.some(id => !Number.isSafeInteger(id) || id <= 0)) throw ApiError.badRequest('Invalid applicant ID');
+  const [rows] = await sequelize.query(`
+    SELECT am.applicant_id FROM ms_applicant_master am
+    WHERE am.applicant_id IN (:applicantIds) AND am.is_deleted IS NOT TRUE ${applicantDistrictFilter}
+  `, { replacements: { applicantIds, districts } });
+  if (rows.length !== applicantIds.length) throw new ApiError(403, 'Applicant is outside your assigned districts');
+};
 
 const toPublicUploadPath = (filePath) => {
   if (!filePath) return null;
@@ -24,7 +47,7 @@ const toPublicUploadPath = (filePath) => {
  * @param {Object} query - Query params (page, limit, search, include_inactive)
  * @returns {Promise<Object>} Paginated list of applicants
  */
-const getApplicants = async (query = {}) => {
+const getApplicants = async (query = {}, user, exportBatch = null) => {
   const startTime = Date.now();
   const requestId = `REQ-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   
@@ -32,15 +55,62 @@ const getApplicants = async (query = {}) => {
     logger.info(`[${requestId}] getApplicants START`, { query });
     
     const page = Math.max(parseInt(query.page, 10) || 1, 1);
-    const limit = Math.max(parseInt(query.limit, 10) || 20, 1);
+    const limit = exportBatch ? 250 : Math.min(Math.max(parseInt(query.limit, 10) || 20, 1), 100);
     const offset = (page - 1) * limit;
     const search = query.search ? query.search.trim() : '';
-    const includeInactive = query.include_inactive === 'true';
+    const includeInactive = query.include_inactive !== 'false';
     
     logger.info(`[${requestId}] Params: page=${page}, limit=${limit}, search="${search}"`);
 
     let whereClause = `WHERE am.is_deleted = false`;
     const replacements = { limit, offset };
+    const driveId = parseDriveId(query.recruitment_drive_id);
+    const districts = districtScope(user, query.district_id);
+    if (districts.length) replacements.districts = districts;
+    const applicationDistrictFilter = districts.length ? 'AND a.district_id IN (:districts)' : '';
+    const includeLegacy = canSeeLegacyDrive(user);
+    const attachedApplications = 'FROM ms_applications a WHERE a.applicant_id = am.applicant_id AND a.is_deleted IS NOT TRUE';
+    const visibleApplication = includeLegacy ? '' : `AND a.recruitment_drive_id IN (${nonLegacyDriveIds})`;
+    const visibleEmployeePost = includeLegacy ? '' : `AND drive_post.recruitment_drive_id IN (${nonLegacyDriveIds})`;
+    const employeeDistrictFilter = districts.length ? 'AND drive_employee.district_id IN (:districts)' : '';
+    if (!includeLegacy) {
+      replacements.legacyDriveCode = LEGACY_DRIVE_CODE;
+      whereClause += ` AND NOT EXISTS (
+        SELECT 1 FROM ms_employee_master legacy_employee
+        JOIN ms_post_master legacy_post ON legacy_post.post_id = legacy_employee.post_id
+        JOIN ms_recruitment_drives legacy_drive ON legacy_drive.recruitment_drive_id = legacy_post.recruitment_drive_id
+        WHERE legacy_employee.applicant_id = am.applicant_id AND legacy_employee.is_deleted IS NOT TRUE
+          AND legacy_drive.drive_code = :legacyDriveCode
+      )`;
+    }
+    if (driveId) {
+      replacements.driveId = driveId;
+      whereClause += ` AND (
+        EXISTS (SELECT 1 ${attachedApplications} ${visibleApplication}
+          AND a.recruitment_drive_id = :driveId AND a.submitted_at IS NOT NULL ${applicationDistrictFilter})
+        OR EXISTS (
+          SELECT 1 FROM ms_employee_master drive_employee
+          JOIN ms_post_master drive_post ON drive_post.post_id = drive_employee.post_id
+          WHERE drive_employee.applicant_id = am.applicant_id
+            AND drive_employee.is_deleted IS NOT TRUE
+            AND drive_post.is_deleted IS NOT TRUE
+            AND drive_post.recruitment_drive_id = :driveId
+            ${visibleEmployeePost}
+            ${employeeDistrictFilter}
+        )
+      )`;
+    } else if (!includeLegacy) {
+      whereClause += ` AND (
+        NOT EXISTS (SELECT 1 ${attachedApplications}
+          AND a.recruitment_drive_id IN (SELECT recruitment_drive_id FROM ms_recruitment_drives WHERE drive_code = :legacyDriveCode))
+        OR EXISTS (SELECT 1 ${attachedApplications} ${visibleApplication})
+      )`;
+    }
+    if (!driveId && districts.length) whereClause += applicantDistrictFilter;
+    if (exportBatch?.beforeId) {
+      replacements.beforeId = exportBatch.beforeId;
+      whereClause += ' AND am.applicant_id < :beforeId';
+    }
 
     if (!includeInactive) {
       whereClause += ` AND am.is_verified = true`;
@@ -60,12 +130,12 @@ const getApplicants = async (query = {}) => {
     const countQuery = `
       SELECT COUNT(DISTINCT am.applicant_id) as total
       FROM ms_applicant_master am
-      LEFT JOIN ms_applicant_personal ap ON am.applicant_id = ap.applicant_id
+      LEFT JOIN ms_applicant_personal ap ON am.applicant_id = ap.applicant_id AND ap.is_deleted IS NOT TRUE
       ${whereClause}
     `;
 
     const countStart = Date.now();
-    const [countResult] = await sequelize.query(countQuery, { replacements });
+    const [countResult] = exportBatch ? [[]] : await sequelize.query(countQuery, { replacements });
     const countTime = Date.now() - countStart;
     const total = parseInt(countResult[0]?.total || 0, 10);
     
@@ -87,9 +157,10 @@ const getApplicants = async (query = {}) => {
         ap.full_name,
         ap.gender,
         ap.dob,
-        (SELECT COUNT(*) FROM ms_applications WHERE applicant_id = am.applicant_id AND is_deleted = false) as application_count
+        (SELECT COUNT(*) ${attachedApplications} ${visibleApplication} ${applicationDistrictFilter}
+          ${driveId ? 'AND a.recruitment_drive_id = :driveId AND a.submitted_at IS NOT NULL' : ''}) as application_count
       FROM ms_applicant_master am
-      LEFT JOIN ms_applicant_personal ap ON am.applicant_id = ap.applicant_id
+      LEFT JOIN ms_applicant_personal ap ON am.applicant_id = ap.applicant_id AND ap.is_deleted IS NOT TRUE
       LEFT JOIN LATERAL (
         SELECT employee_id, employee_code
         FROM ms_employee_master e
@@ -100,7 +171,7 @@ const getApplicants = async (query = {}) => {
       ) emp ON true
       ${whereClause}
       ORDER BY am.applicant_id DESC
-      LIMIT :limit OFFSET :offset
+      LIMIT :limit ${exportBatch ? '' : 'OFFSET :offset'}
     `;
 
     const dataStart = Date.now();
@@ -116,7 +187,7 @@ const getApplicants = async (query = {}) => {
     
     let dashboardMap = {};
     try {
-      dashboardMap = await batchGetDashboards(applicantIds);
+      if (applicantIds.length) dashboardMap = await batchGetDashboards(applicantIds);
     } catch (err) {
       logger.error(`[${requestId}] Batch dashboard fetch failed: ${err.message}`);
     }
@@ -136,6 +207,7 @@ const getApplicants = async (query = {}) => {
     logger.info(`[${requestId}] getApplicants COMPLETE: ${totalTime}ms total (count: ${countTime}ms, data: ${dataTime}ms, dashboards: ${dashboardTotalTime}ms)`);
     logger.info(`[${requestId}] PERFORMANCE IMPROVEMENT: Query=${countTime + dataTime}ms (${Math.round((countTime + dataTime) / totalTime * 100)}%), Dashboards=${dashboardTotalTime}ms (${Math.round(dashboardTotalTime / totalTime * 100)}%)`);
     
+    if (exportBatch) return applicantsWithCompletion;
     return {
       data: {
         applicants: applicantsWithCompletion
@@ -223,9 +295,11 @@ const updateProfileEditOverride = async (applicantId, enabled, reason, adminId) 
  * @param {number} applicantId - Applicant ID
  * @returns {Promise<Object|null>} Full applicant profile or null
  */
-const getApplicantById = async (applicantId) => {
+const getApplicantById = async (applicantId, user) => {
   try {
     const start = Date.now();
+    const districts = districtScope(user);
+    const replacements = districts.length ? { applicantId, districts } : { applicantId };
     // Basic info
     const [basicResult] = await sequelize.query(`
       SELECT 
@@ -237,7 +311,8 @@ const getApplicantById = async (applicantId) => {
         am.created_at
       FROM ms_applicant_master am
       WHERE am.applicant_id = :applicantId AND am.is_deleted = false
-    `, { replacements: { applicantId } });
+      ${districts.length ? applicantDistrictFilter : ''}
+    `, { replacements });
 
     if (basicResult.length === 0) {
       return null;
@@ -355,8 +430,9 @@ const getApplicantById = async (applicantId) => {
         FROM ms_applications a
         LEFT JOIN ms_post_master pm ON a.post_id = pm.post_id
         WHERE a.applicant_id = :applicantId AND a.is_deleted = false
+          ${districts.length ? 'AND a.district_id IN (:districts)' : ''}
         ORDER BY a.created_at DESC
-      `, { replacements: { applicantId } })
+      `, { replacements })
     ]);
 
     applicant.personal = personalResult[0] || null;
@@ -416,6 +492,7 @@ const getApplicantById = async (applicantId) => {
 };
 
 module.exports = {
+  assertApplicantDistrictAccess,
   getApplicants,
   getApplicantById,
   updateApplicantOCR,

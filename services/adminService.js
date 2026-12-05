@@ -1166,122 +1166,9 @@ class AdminService {
    * @returns {Promise<Object>} - Merit list
    */
   async generateMeritList(districtId, postId, currentUser) {
-    try {
-      // District scoping for district admins
-      if (currentUser.role === 'DISTRICT_ADMIN' && currentUser.district_id) {
-        if (districtId && currentUser.district_id !== parseInt(districtId)) {
-          throw new ApiError(403, 'Access denied');
-        }
-        districtId = currentUser.district_id;
-      }
-
-      // Build where clause for applications
-      const whereClause = {
-        post_id: postId,
-        status: 'ELIGIBLE'
-      };
-
-      if (districtId) {
-        whereClause.district_id = districtId;
-      }
-
-      // Get all eligible applications for this post (and district if specified)
-      const applications = await Application.findAll({
-        where: whereClause,
-        include: [
-          {
-            model: ApplicantMaster,
-            as: 'applicant',
-            include: [
-              { model: ApplicantPersonal, as: 'personal' },
-              { model: ApplicantEducation, as: 'education' },
-              { model: ApplicantExperience, as: 'experience' }
-            ]
-          }
-        ]
-      });
-
-      if (applications.length === 0) {
-        throw new ApiError(400, 'No eligible applications found for merit list generation');
-      }
-
-      // Calculate scores and rank
-      const scoredApplications = applications.map(app => {
-        let score = 0;
-        const applicant = app.applicant;
-
-        // Education score (max 40 points)
-        if (applicant?.education) {
-          const highestPercentage = Math.max(...applicant.education.map(e => e.percentage || 0));
-          score += Math.min(highestPercentage * 0.4, 40);
-        }
-
-        // Experience score (max 30 points)
-        if (applicant?.experience) {
-          let totalMonths = 0;
-          applicant.experience.forEach(exp => {
-            const start = new Date(exp.start_date);
-            const end = exp.is_current ? new Date() : new Date(exp.end_date);
-            totalMonths += Math.floor((end - start) / (30 * 24 * 60 * 60 * 1000));
-          });
-          score += Math.min(totalMonths * 0.5, 30);
-        }
-
-        // Age preference (max 10 points - younger gets more)
-        if (applicant?.personal?.dob) {
-          const age = Math.floor((new Date() - new Date(applicant.personal.dob)) / (365.25 * 24 * 60 * 60 * 1000));
-          score += Math.max(0, 10 - (age - 21) * 0.5);
-        }
-
-        return {
-          application: app,
-          score: Math.round(score * 100) / 100
-        };
-      });
-
-      // Sort by score descending
-      scoredApplications.sort((a, b) => b.score - a.score);
-
-      // Delete existing merit entries for this district/post combination
-      const deleteWhere = { post_id: postId };
-      if (districtId) {
-        deleteWhere.district_id = districtId;
-      }
-      await MeritList.destroy({ where: deleteWhere });
-
-      // Create merit list entries
-      const meritEntries = await Promise.all(
-        scoredApplications.map((item, index) =>
-          MeritList.create({
-            application_id: item.application.application_id,
-            district_id: districtId || null,
-            post_id: postId,
-            rank: index + 1,
-            score: item.score,
-            generated_by: currentUser.id,
-            generated_at: new Date()
-          })
-        )
-      );
-
-      logger.info(`Merit list generated for District ${districtId || 'ALL'}, Post ${postId} with ${meritEntries.length} entries`);
-
-      return {
-        district_id: districtId,
-        post_id: postId,
-        total_entries: meritEntries.length,
-        generated_at: new Date(),
-        merit_list: scoredApplications.map((item, index) => ({
-          rank: index + 1,
-          application_no: item.application.application_no,
-          applicant_name: item.application.applicant?.personal?.full_name,
-          score: item.score
-        }))
-      };
-    } catch (error) {
-      logger.error('Generate merit list error:', error);
-      throw error;
-    }
+    await this.assertMeritPostScope(districtId, postId, currentUser);
+    const result = await require('./meritListService').generateMeritList(Number(postId), districtId, getActorId(currentUser));
+    return { ...result, post_id: result.postId, district_id: result.districtId, total_entries: result.count };
   }
 
   /**
@@ -1291,40 +1178,25 @@ class AdminService {
    * @param {Object} currentUser - Current logged in user
    * @returns {Promise<Array>} - Merit list
    */
+  async assertMeritPostScope(districtId, postId, currentUser) {
+      const { districtScope } = require('../utils/recruitmentVisibility');
+      const post = await PostMaster.findByPk(postId);
+      if (!post || post.is_deleted) throw new ApiError(404, 'Post not found');
+      const districts = districtScope(currentUser);
+      if ((districts.length && !districts.includes(Number(post.district_id))) ||
+          (currentUser.scheme_id && Number(currentUser.scheme_id) !== Number(post.scheme_id))) {
+        throw new ApiError(403, 'Post is outside your assigned scope');
+      }
+      districtScope(currentUser, districtId);
+      if (!post.recruitment_drive_id) throw new ApiError(404, 'Recruitment drive not found');
+      await require('./recruitmentDriveService').getAdminDriveForRead(post.recruitment_drive_id, currentUser);
+  }
+
   async getMeritList(districtId, postId, currentUser) {
     try {
-      // District scoping for district admins
-      if (currentUser.role === 'DISTRICT_ADMIN' && currentUser.district_id) {
-        if (districtId && currentUser.district_id !== parseInt(districtId)) {
-          throw new ApiError(403, 'Access denied');
-        }
-        districtId = currentUser.district_id;
-      }
-
-      // Build where clause
-      const whereClause = { post_id: postId };
-      if (districtId) {
-        whereClause.district_id = districtId;
-      }
-
-      const meritList = await MeritList.findAll({
-        where: whereClause,
-        include: [{
-          model: Application,
-          as: 'application',
-          include: [
-            {
-              model: ApplicantMaster,
-              as: 'applicant',
-              include: [{ model: ApplicantPersonal, as: 'personal' }]
-            },
-            { model: DistrictMaster, as: 'district' }
-          ]
-        }],
-        order: [['rank', 'ASC']]
-      });
-
-      return meritList;
+      await this.assertMeritPostScope(districtId, postId, currentUser);
+      const result = await require('./meritListService').getMeritList(postId, districtId, { adminUser: currentUser });
+      return result.meritList;
     } catch (error) {
       logger.error('Get merit list error:', error);
       throw error;

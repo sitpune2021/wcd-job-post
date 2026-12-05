@@ -15,7 +15,7 @@ router.use(authenticate);
  */
 router.get('/', requirePermission('applicants.view'), auditLog('ADMIN_VIEW_APPLICANTS'), async (req, res, next) => {
   try {
-    const result = await applicantService.getApplicants(req.query);
+    const result = await applicantService.getApplicants(req.query, req.user);
     return ApiResponse.success(res, result, 'Applicants retrieved successfully');
   } catch (error) {
     next(error);
@@ -29,7 +29,7 @@ router.get('/', requirePermission('applicants.view'), auditLog('ADMIN_VIEW_APPLI
  */
 router.get('/:id', requirePermission('applicants.view'), auditLog('ADMIN_VIEW_APPLICANT_DETAIL'), async (req, res, next) => {
   try {
-    const applicant = await applicantService.getApplicantById(req.params.id);
+    const applicant = await applicantService.getApplicantById(req.params.id, req.user);
     if (!applicant) {
       throw ApiError.notFound('Applicant not found');
     }
@@ -46,7 +46,7 @@ router.get('/:id', requirePermission('applicants.view'), auditLog('ADMIN_VIEW_AP
  */
 router.get('/:id/applications', requirePermission('applicants.view'), auditLog('ADMIN_VIEW_APPLICANT_APPLICATIONS'), async (req, res, next) => {
   try {
-    const applicant = await applicantService.getApplicantById(req.params.id);
+    const applicant = await applicantService.getApplicantById(req.params.id, req.user);
     if (!applicant) {
       throw ApiError.notFound('Applicant not found');
     }
@@ -69,6 +69,7 @@ router.patch('/ocr', requirePermission('applicants.edit'), auditLog('ADMIN_UPDAT
       throw ApiError.badRequest('applicant_ids array is required');
     }
 
+    await applicantService.assertApplicantDistrictAccess(applicantIds, req.user);
     const result = await applicantService.updateApplicantOCR(applicantIds, !!ocrDisabled);
     return ApiResponse.success(res, result, 'Applicant OCR settings updated successfully');
   } catch (error) {
@@ -78,6 +79,7 @@ router.patch('/ocr', requirePermission('applicants.edit'), auditLog('ADMIN_UPDAT
 
 router.patch('/:id/profile-edit-override', requirePermission('applicants.edit'), auditLog('ADMIN_PROFILE_EDIT_OVERRIDE'), async (req, res, next) => {
   try {
+    await applicantService.assertApplicantDistrictAccess([req.params.id], req.user);
     const result = await applicantService.updateProfileEditOverride(
       req.params.id,
       req.body.enabled,

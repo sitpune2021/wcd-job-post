@@ -39,22 +39,22 @@ const batchGetDashboards = async (applicantIds) => {
           model: ApplicantEducation, 
           as: 'education', 
           required: false,
-          where: { is_deleted: false },
-          required: false
+          separate: true,
+          where: { is_deleted: false }
         },
         { 
           model: ApplicantExperience, 
           as: 'experience', 
           required: false,
-          where: { is_deleted: false },
-          required: false
+          separate: true,
+          where: { is_deleted: false }
         },
         { 
           model: ApplicantDocument, 
           as: 'documents',
           required: false,
-          where: { is_deleted: false },
-          required: false
+          separate: true,
+          where: { is_deleted: false }
         }
       ]
     });

@@ -369,7 +369,6 @@ class EmailService {
             <div class="container">
               <div class="header">
                 <h1>Mission Shakti</h1>
-                <p>Women & Child Development Department</p>
               </div>
               <div class="content">
                 <h2>Congratulations ${name}!</h2>

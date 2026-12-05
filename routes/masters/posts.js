@@ -30,9 +30,9 @@ const upload = multer({
   }
 });
 
-router.get('/', async (req, res, next) => {
+router.get('/', (req, res, next) => req.get('Authorization') ? authenticate(req, res, next) : next(), async (req, res, next) => {
   try {
-    const result = await postMasterService.getPosts(req.query);
+    const result = await postMasterService.getPosts(req.query, req.user);
     return ApiResponse.success(res, result, 'Posts retrieved successfully');
   } catch (error) {
     next(error);

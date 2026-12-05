@@ -3,18 +3,22 @@ const router = express.Router();
 const { authenticate, requirePermission, auditLog } = require('../../middleware/auth');
 const ApiResponse = require('../../utils/ApiResponse');
 const service = require('../../services/recruitmentDriveService');
+const { LEGACY_DRIVE_CODE, canSeeLegacyDrive } = require('../../utils/recruitmentVisibility');
 
 router.use(authenticate);
 
 router.get('/', requirePermission([
   'posts.view',
+  'applicants.view',
+  'applications.view',
+  'reports.view',
   'hrm.employees.view',
   'hrm.onboarding.view',
   'hrm.onboarding.create',
   'hrm.*'
-]), async (_req, res, next) => {
+]), async (req, res, next) => {
   try {
-    return ApiResponse.success(res, await service.listDrives(), 'Recruitment drives retrieved');
+    return ApiResponse.success(res, await service.listDrives(req.user, req.query.compact === 'true'), 'Recruitment drives retrieved');
   } catch (error) { next(error); }
 });
 
@@ -24,9 +28,11 @@ router.get('/current', requirePermission([
   'hrm.onboarding.view',
   'hrm.onboarding.create',
   'hrm.*'
-]), async (_req, res, next) => {
+]), async (req, res, next) => {
   try {
-    return ApiResponse.success(res, await service.getActiveDrive(), 'Active recruitment drive retrieved');
+    const drive = await service.getActiveDrive();
+    const visibleDrive = drive?.drive_code === LEGACY_DRIVE_CODE && !canSeeLegacyDrive(req.user) ? null : drive;
+    return ApiResponse.success(res, visibleDrive, 'Active recruitment drive retrieved');
   } catch (error) { next(error); }
 });
 

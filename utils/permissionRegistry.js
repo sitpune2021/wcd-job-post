@@ -57,6 +57,27 @@ registerPermission({
   module: 'applicants'
 });
 
+registerPermission({
+  code: 'recruitment.legacy.view',
+  name: 'Show Legacy Recruitment Data',
+  description: 'Include legacy recruitment drives and records in administrative lists and exports',
+  module: 'recruitment'
+});
+
+registerPermission({
+  code: 'applicants.export',
+  name: 'Export Applicants',
+  description: 'Download filtered applicant records as Excel',
+  module: 'applicants'
+});
+
+registerPermission({
+  code: 'applications.export',
+  name: 'Export Applications',
+  description: 'Download filtered applications and post reviews as Excel',
+  module: 'applications'
+});
+
 // Applications Module (6)
 registerPermission({
   code: 'applications.edit',

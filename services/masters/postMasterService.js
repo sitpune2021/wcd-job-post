@@ -224,19 +224,23 @@ const removePostCategory = async (postId, categoryId) => {
  * @param {Object} query - Query params
  * @returns {Promise<Array|Object>} Posts with optional pagination
  */
-const getPosts = async (query = {}) => {
+const getPosts = async (query = {}, user) => {
   try {
     const language = query.lang || 'en';
     const includeInactive = query.include_inactive === 'true';
-    const defaultDrive = await require('../recruitmentDriveService').getDriveForRead();
-    const requestedDriveId = parseOptionalInt(query.recruitment_drive_id);
+    const { getAdminDriveForRead } = require('../recruitmentDriveService');
+    const { canSeeLegacyDrive, nonLegacyDriveCondition, parseDriveId, districtScope, districtCondition } = require('../../utils/recruitmentVisibility');
+    const requestedDriveId = parseDriveId(query.recruitment_drive_id);
     
     const baseWhere = {};
     baseWhere.is_deleted = false;
-    if (Number.isInteger(requestedDriveId)) {
-      baseWhere.recruitment_drive_id = requestedDriveId;
-    } else if (defaultDrive && query.include_all_drives !== 'true') {
-      baseWhere.recruitment_drive_id = defaultDrive.recruitment_drive_id;
+    const districts = districtScope(user, query.district_id);
+    if (districts.length) baseWhere.district_id = districtCondition(districts);
+    if (requestedDriveId || query.include_all_drives !== 'true') {
+      const drive = await getAdminDriveForRead(requestedDriveId, user);
+      baseWhere.recruitment_drive_id = drive?.recruitment_drive_id ?? -1;
+    } else if (!canSeeLegacyDrive(user)) {
+      baseWhere.recruitment_drive_id = nonLegacyDriveCondition(db.sequelize);
     }
     if (!includeInactive) {
       baseWhere.is_active = true;
