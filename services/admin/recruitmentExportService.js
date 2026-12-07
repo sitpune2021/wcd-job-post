@@ -4,6 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const ExcelJS = require('exceljs');
+const { Op } = require('sequelize');
+const db = require('../../models');
 const { ApiError } = require('../../middleware/errorHandler');
 const logger = require('../../config/logger');
 const applicantService = require('./applicantService');
@@ -32,7 +34,7 @@ const config = {
       row.profile_completion, Number(row.application_count)]
   },
   applications: {
-    headers: ['Application number', 'Applicant name', 'Email', 'Mobile', 'Post', 'District', 'Status', 'Submitted (IST)'],
+    headers: ['Application number', 'Applicant name', 'Email', 'Mobile', 'Post', 'District', 'Status', 'Submitted (IST)', 'Qualification', 'Degree', 'Percentage', 'CGPA', 'Organization', 'Designation', 'Experience start date', 'Experience end date', 'Current employment', 'Recorded experience (months)'],
     values: (row) => [row.application_no, row.applicant?.personal?.full_name, row.applicant?.email,
       row.applicant?.mobile_no, row.post?.post_name, row.district?.district_name, row.status,
       row.submitted_at ? submittedFormat.format(new Date(row.submitted_at)) : null]
@@ -102,6 +104,43 @@ const getRows = async (kind, filters, user, cursor) => {
   return result.applications;
 };
 
+// Fetch only records belonging to the already-authorized application batch.
+// Page child records too, so unusually large profiles do not grow memory without bound.
+const getDetails = async (rows, checkLimits) => {
+  const ids = [...new Set(rows.map(row => row.applicant_id).filter(id => id != null))];
+  const result = new Map();
+  if (!ids.length) return result;
+  const specs = [
+    { key: 'education', model: db.ApplicantEducation, id: 'education_id',
+      attributes: ['education_id', 'applicant_id', 'qualification_level', 'degree_name', 'percentage', 'cgpa', 'passing_year', 'education_level_id'],
+      include: [{ model: db.EducationLevel.unscoped(), as: 'educationLevel', attributes: ['level_name', 'display_order'], required: false }],
+      better: (a, b) => (Number(a.educationLevel?.display_order || 0) - Number(b.educationLevel?.display_order || 0)) || (Number(a.passing_year || 0) - Number(b.passing_year || 0)) || (a.education_id - b.education_id) },
+    { key: 'experience', model: db.ApplicantExperience, id: 'experience_id',
+      attributes: ['experience_id', 'applicant_id', 'organization_name', 'designation', 'start_date', 'end_date', 'is_current', 'total_months'],
+      better: (a, b) => (Number(Boolean(a.is_current)) - Number(Boolean(b.is_current))) || String(a.end_date || '').localeCompare(String(b.end_date || '')) || String(a.start_date || '').localeCompare(String(b.start_date || '')) || (a.experience_id - b.experience_id) }
+  ];
+  for (const spec of specs) {
+    let afterId = 0;
+    for (;;) {
+      checkLimits();
+      const records = await spec.model.findAll({
+        attributes: spec.attributes, include: spec.include || [],
+        where: { applicant_id: { [Op.in]: ids }, [spec.id]: { [Op.gt]: afterId } },
+        order: [[spec.id, 'ASC']], limit: batchSize
+      });
+      if (!records.length) break;
+      for (const record of records) {
+        const key = String(record.applicant_id);
+        const summary = result.get(key) || {};
+        if (!summary[spec.key] || spec.better(record, summary[spec.key]) > 0) summary[spec.key] = record;
+        result.set(key, summary);
+      }
+      afterId = records[records.length - 1][spec.id];
+    }
+  }
+  return result;
+};
+
 const generate = async (folder, job, filters, user) => {
   const filename = path.join(folder, 'export.xlsx');
   const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
@@ -131,13 +170,29 @@ const generate = async (folder, job, filters, user) => {
       }
       const rows = await getRows(job.kind, filters, user, cursor);
       if (rows.length === 0) break;
+      const checkLimits = () => {
+        if (streamError) throw streamError;
+        if (Date.now() - job.startedAt >= generationLimit || workbook.stream.bytesWritten >= maxFileBytes) {
+          throw new ApiError(413, 'Export exceeded the processing limit. Select a drive or narrow the filters.');
+        }
+      };
+      const details = job.kind === 'applicants' ? null : await getDetails(rows, checkLimits);
       for (const row of rows) {
         // A single workbook can hold more than one sheet; no ZIP of parts is needed.
         if (sheetRows === 1000000) {
           sheet.commit();
           openSheet();
         }
-        sheet.addRow(values(row)).commit();
+        const summary = details?.get(String(row.applicant_id)) || {};
+        const education = summary.education;
+        const experience = summary.experience;
+        const extra = details ? [
+          education?.educationLevel?.level_name ?? education?.qualification_level, education?.degree_name,
+          education?.percentage, education?.cgpa, experience?.organization_name, experience?.designation,
+          experience?.start_date, experience?.end_date,
+          experience?.is_current == null ? null : (experience.is_current ? 'Yes' : 'No'), experience?.total_months
+        ] : [];
+        sheet.addRow([...values(row), ...extra]).commit();
         sheetRows += 1;
       }
       const last = rows[rows.length - 1];
