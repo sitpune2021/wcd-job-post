@@ -652,11 +652,13 @@ router.get("/posts", async (req, res, next) => {
           model: db.EducationLevel,
           as: "minEducationLevel",
           attributes: ["level_id", "level_code", "level_name", "level_name_mr"],
+          required: false,
         },
         {
           model: db.EducationLevel,
           as: "maxEducationLevel",
           attributes: ["level_id", "level_code", "level_name", "level_name_mr"],
+          required: false,
         },
       ],
       order: [
